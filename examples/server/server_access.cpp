@@ -205,12 +205,13 @@ static bool is_allowed_request_origin(const httplib::Request& req, const SDSvrPa
 
 SDHttpServer::SDHttpServer(const SDSvrParams& params) {
     set_pre_routing_handler([&params](const httplib::Request& req, httplib::Response& res) {
-        if (!is_allowed_request_origin(req, params)) {
+       /* if (!is_allowed_request_origin(req, params)) {
             res.status = 403;
             res.set_content(R"({"error":"Request origin is not allowed"})", "application/json");
             close_after_response_ = true;
             return HandlerResponse::Handled;
         }
+        */
         if (req.method == "OPTIONS") {
             close_after_response_ = req.has_header("Transfer-Encoding") || req.get_header_value_u64("Content-Length") > 0;
             res.status            = 204;
