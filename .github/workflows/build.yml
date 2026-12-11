@@ -1,22 +1,48 @@
-name: Build (Ubuntu CUDA)
+name: Build & Release (Ubuntu CUDA)
 
 on:
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: "Release tag (e.g. v1.0.0). Created on the current commit if it doesn't exist."
+        required: true
+        type: string
+      release_name:
+        description: "Release title (defaults to the tag)"
+        required: false
+        type: string
+        default: ""
+      prerelease:
+        description: "Mark as pre-release"
+        required: false
+        type: boolean
+        default: false
+      draft:
+        description: "Create as draft"
+        required: false
+        type: boolean
+        default: false
       cuda_architectures:
         description: "CUDA architectures to build for"
         required: false
+        type: string
         default: "75;80;86;89;90"
+
+permissions:
+  contents: write   # required to create releases and upload assets
 
 jobs:
   ubuntu-cuda-cmake:
     runs-on: ubuntu-latest
-    container: nvidia/cuda:12.8.1-devel-ubuntu22.04
+    container: nvidia/cuda:13.5.1-devel-ubuntu22.04
     env:
       CC: gcc-13
       CXX: g++-13
       CUDAHOSTCXX: g++-13
       DEBIAN_FRONTEND: noninteractive
+    defaults:
+      run:
+        shell: bash
 
     steps:
       # git must be installed BEFORE checkout, otherwise checkout falls back
@@ -48,11 +74,13 @@ jobs:
           version: 10.15.1
 
       - name: Build
+        env:
+          CUDA_ARCHS: ${{ inputs.cuda_architectures }}
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DSD_CUDA=ON \
-            "-DCMAKE_CUDA_ARCHITECTURES=${{ github.event.inputs.cuda_architectures }}" \
+            "-DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCHS}" \
             -DSD_BUILD_SHARED_LIBS=ON \
             -DSD_BUILD_SHARED_GGML_LIB=ON \
             -DGGML_NATIVE=OFF \
@@ -69,30 +97,41 @@ jobs:
 
       - name: Compute package name
         id: meta
-        shell: bash
+        env:
+          TAG: ${{ inputs.release_tag }}
         run: |
           . /etc/os-release   # lsb_release is not available in the container
-          BRANCH="${GITHUB_REF_NAME//\//-}"
+          SAFE_TAG="${TAG//\//-}"
           SHORT="${GITHUB_SHA:0:7}"
-          echo "name=sd-${BRANCH}-${SHORT}-bin-$(uname -s)-${ID}-${VERSION_ID}-$(uname -m)-cuda12.8" >> "$GITHUB_OUTPUT"
+          echo "name=sd-${SAFE_TAG}-${SHORT}-bin-$(uname -s)-${ID}-${VERSION_ID}-$(uname -m)-cuda13.5" >> "$GITHUB_OUTPUT"
 
       - name: Pack artifacts
-        shell: bash
+        env:
+          PKG: ${{ steps.meta.outputs.name }}
         run: |
-          cp ggml/LICENSE                      ./build/bin/ggml.txt
-          cp LICENSE                           ./build/bin/stable-diffusion.cpp.txt
-          cp thirdparty/libwebm/LICENSE.TXT    ./build/bin/libwebm.txt
-          cp thirdparty/libwebp/COPYING        ./build/bin/libwebp.txt
+          cp ggml/LICENSE                        ./build/bin/ggml.txt
+          cp LICENSE                             ./build/bin/stable-diffusion.cpp.txt
+          cp thirdparty/libwebm/LICENSE.TXT      ./build/bin/libwebm.txt
+          cp thirdparty/libwebp/COPYING          ./build/bin/libwebp.txt
           cp /usr/share/doc/libssl-dev/copyright ./build/bin/openssl.txt
           for f in start-server.sh start-server.bat; do
-            [ -f "$f" ] && cp "$f" ./build/bin/
+            if [ -f "$f" ]; then cp "$f" ./build/bin/; fi
           done
-          [ -f ./build/bin/start-server.sh ] && chmod +x ./build/bin/start-server.sh
-          tar -czf "${{ steps.meta.outputs.name }}.tar.gz" -C build/bin .
+          if [ -f ./build/bin/start-server.sh ]; then chmod +x ./build/bin/start-server.sh; fi
+          tar -czf "${PKG}.tar.gz" -C build/bin .
+          sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256"
+          ls -lh "${PKG}.tar.gz"
 
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v6
+      - name: Create release & upload assets
+        uses: softprops/action-gh-release@v2
         with:
-          name: ${{ steps.meta.outputs.name }}
-          path: ${{ steps.meta.outputs.name }}.tar.gz
-          if-no-files-found: error
+          tag_name: ${{ inputs.release_tag }}
+          name: ${{ inputs.release_name != '' && inputs.release_name || inputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ inputs.prerelease }}
+          draft: ${{ inputs.draft }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            ${{ steps.meta.outputs.name }}.tar.gz
+            ${{ steps.meta.outputs.name }}.tar.gz.sha256
